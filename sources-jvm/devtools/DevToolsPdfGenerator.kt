@@ -4,13 +4,16 @@ import com.github.kklisura.cdt.protocol.types.page.*
 import java.io.*
 import kotlin.io.encoding.*
 import kotlin.io.path.*
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
 import org.apache.pdfbox.*
 import org.apache.pdfbox.cos.*
 import org.apache.pdfbox.pdmodel.*
 import org.apache.pdfbox.pdmodel.encryption.*
 import org.slf4j.*
+
+
+private val loadEventTimeout = 30.seconds
 
 
 internal class DevToolsPdfGenerator(
@@ -49,13 +52,26 @@ internal class DevToolsPdfGenerator(
 			val frameId = page.getFrameTree().frame.id
 			logger.debug("Frame tree fetched: {}", frameId)
 
-			logger.debug("Setting document content ({} chars).", source.length)
-			page.setDocumentContent(frameId, source)
-			logger.debug("Document content set.")
+			logger.debug("Subscribing to next load event.")
+			val loadEvent = page.nextLoadEvent()
+			try {
+				logger.debug("Setting document content ({} chars).", source.length)
+				page.setDocumentContent(frameId, source)
+				logger.debug("Document content set.")
 
-			logger.debug("Waiting for load event.")
-			page.loadEventFired().first()
-			logger.debug("Load event received.")
+				logger.debug("Waiting for load event.")
+				try {
+					withTimeout(loadEventTimeout) { loadEvent.await() }
+				}
+				catch (e: TimeoutCancellationException) {
+					logger.error("Load event did not arrive within {} — Chrome may have dropped the event or the page is stuck loading subresources.", loadEventTimeout, e)
+					throw e
+				}
+				logger.debug("Load event received.")
+			}
+			finally {
+				loadEvent.unsubscribe()
+			}
 
 			logger.debug("Calling printToPdf.")
 			val printToPdfResult = page.printToPdf(
